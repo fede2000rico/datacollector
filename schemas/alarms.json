@@ -1,0 +1,6 @@
+{
+    "name": "alarms",
+    "unit": null,
+    "type": "string",
+    "description": "Active alarms or error codes"
+}
