@@ -1,6 +1,0 @@
-{
-    "name": "status",
-    "unit": null,
-    "type": "string",
-    "description": "Machine status (idle, off, on)"
-}

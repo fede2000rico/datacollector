@@ -1,6 +1,0 @@
-{
-    "name": "throughput",
-    "unit": "pcs/min",
-    "type": "float",
-    "description": "Production throughput"
-}

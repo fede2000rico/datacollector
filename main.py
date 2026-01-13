@@ -1,82 +1,73 @@
+import time
 import logging
 import signal
 import sys
 import os
-import time
-from dotenv import load_dotenv
+from src.queue_manager import RedisQueueManager
+from src.mqtt_worker import MQTTWorker
 
-from src.connectors.kafka_producer import KafkaProducerWrapper
-from src.connectors.mqtt.client import MQTTConnector
-from src.connectors.mqtt.config import MQTTConfig
-from src.connectors.opcua.client import OPCUAConnector
-from src.connectors.opcua.config import OPCUAConfig
-from src.processor.enrichment_processor import EnrichmentProcessor
-from src.config_loader import MachineConfigLoader
-
-# Setup Logging
+# Logging Setup
 logging.basicConfig(
-    level='INFO',
+    level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
 
+class Aggregator:
+    def __init__(self, qm: RedisQueueManager):
+        self.qm = qm
+        self.running = True
+
+    def run(self):
+        logger.info("Aggregator started. Polling Redis queues...")
+        while self.running:
+            try:
+                # Aggregated POP
+                aggregated_data = self.qm.pop_all()
+                
+                if aggregated_data:
+                    logger.info(f"📦 [AGGREGATED BATCH]: {aggregated_data}")
+                    # Here you can process the batch (e.g. write to DB, merge strategies, etc.)
+                
+                time.sleep(1) # Polling interval
+                
+            except Exception as e:
+                logger.error(f"Aggregator error: {e}")
+                time.sleep(5)
+
+    def stop(self):
+        self.running = False
+
 def main():
-    logger.info("Starting Dynamic Data Ingestion Service")
-    load_dotenv()
+    logger.info("Starting MQTT-Redis PoC Ingestion Service")
     
-    # 0. Load Configuration
-    loader = MachineConfigLoader()
-    mqtt_topics = loader.get_mqtt_topics()
+    # 1. Setup Redis
+    qm = RedisQueueManager(host='localhost', port=6379)
     
-    if not mqtt_topics:
-        logger.warning("No MQTT topics found in config/machines.yaml")
+    # 2. Setup MQTT
+    broker = os.getenv('MQTT_BROKER', 'localhost')
+    port = int(os.getenv('MQTT_PORT', 1883))
+    topics = ["data_throughput", "data_temp", "#"] # Listen to everything for PoC
     
-    # 1. Kafka Producer
-    producer = KafkaProducerWrapper(
-        bootstrap_servers=os.getenv('KAFKA_BOOTSTRAP', 'localhost:9092')
-    )
+    worker = MQTTWorker(broker, port, topics, qm)
+    worker.start()
     
-    # 2. MQTT Connector
-    mqtt_config = MQTTConfig(
-        broker=os.getenv('MQTT_BROKER', 'localhost'),
-        port=int(os.getenv('MQTT_PORT', 1883)),
-        username=os.getenv('MQTT_USER'),
-        password=os.getenv('MQTT_PASSWORD'),
-        topics=mqtt_topics 
-    )
-    mqtt_connector = MQTTConnector(mqtt_config, producer)
+    # 3. Setup Aggregator
+    aggregator = Aggregator(qm)
     
-    # 3. OPC UA Connector (Placeholder)
-    opc_config = OPCUAConfig(
-        url=os.getenv('OPCUA_URL', 'opc.tcp://localhost:4840'),
-        nodes={}
-    )
-    opc_connector = OPCUAConnector(opc_config, producer)
-    
-    # 4. Start Connectors
-    mqtt_connector.start()
-    opc_connector.start()
-    
-    # 5. Enrichment Processor (JSON)
-    processor = EnrichmentProcessor(
-        broker=os.getenv('KAFKA_BOOTSTRAP', 'localhost:9092')
-    )
-    
-    # Handle Shutdown
+    # Graceful Shutdown
     def signal_handler(sig, frame):
         logger.info("Shutdown signal received")
-        mqtt_connector.stop()
-        opc_connector.stop()
-        mqtt_connector.join()
-        opc_connector.join()
-        producer.close()
+        worker.stop()
+        aggregator.stop()
+        worker.join()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
-    logger.info("Connectors running. Starting Processor...")
-    processor.run()
+    # Run Aggregator in Main Thread (or separate if needed)
+    aggregator.run()
 
 if __name__ == "__main__":
     main()
